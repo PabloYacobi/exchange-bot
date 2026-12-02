@@ -1,0 +1,10 @@
+name: programming
+channels:
+  - conda-forge
+dependencies:
+  - c-compiler
+  - cxx-compiler
+  - cmake
+  - ninja
+  - make
+  - gdb

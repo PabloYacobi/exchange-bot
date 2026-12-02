@@ -1,0 +1,9 @@
+build/
+build-*/
+*.o
+*.a
+*.out
+.DS_Store
+.vscode/
+compile_commands.json
+trades.csv
