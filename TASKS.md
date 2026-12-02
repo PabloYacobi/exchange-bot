@@ -70,9 +70,9 @@ market maker that quotes **inside** the house spread and never crosses it.
 | Person | Part | Files they own | Requirements |
 |---|---|---|---|
 | **Daniel** | Matching engine | `src/book.c`, `src/exchange/engine.c` | C1 (book), C2 (order handling), C4 (cancel-on-disconnect) |
-| **Leonard** | Wire protocol, sockets, market-data publishing, practice-session checks | `src/protocol.c`, `src/net.c`, `include/exchange/udp.h`, `src/exchange/marketdata.c`, `tools/check_eod.sh`, `src/launch/main.c` | C1 (protocol, net), S1 (exchange side), tournament checks, stretch **X3** (launcher) |
+| **Leonard** | Wire protocol, sockets, market-data publishing | `src/protocol.c`, `src/net.c`, `include/exchange/udp.h`, `src/exchange/marketdata.c`, `src/launch/main.c` | C1 (protocol, net), S1 (exchange side), stretch **X3** (launcher) |
 | **Manuel** | Threads and server | `src/queue.c`, `src/exchange/main.c` | C1 (queue), C2 (accept loop, client threads), C4 (clean shutdown), S1 (market-data thread) |
-| **Ram** | Risk, symbols, reports | `src/exchange/risk.c`, `src/exchange/report.c`, `tests/test_e2e.c` | C5 (trades.csv), S2 (symbols), S3 (risk), S4 (end-of-day), stretch **X6** (self-trade prevention) |
+| **Ram** | Risk, symbols, reports, **testing the bot for the tournament** | `src/exchange/risk.c`, `src/exchange/report.c`, `tests/test_e2e.c`, `tests/test_bot.c`, `tools/check_eod.sh` | C5 (trades.csv), S2 (symbols), S3 (risk), S4 (end-of-day), stretch **X6**, tournament checks |
 | **Pablo** | The trading bot, which is **what the tournament grades** | `src/bot/main.c`, `src/bot/bot.h`, `src/bot/strategies.c` | C3 (bot), S1 (bot side), S5 (strategy), tournament |
 
 Shared files (whoever needs them adds their own lines; expect small merge conflicts):
@@ -143,15 +143,6 @@ int  udp_resolve(const char *host, uint16_t port,
 int  udp_send_msg(int fd, const Message *m, const struct sockaddr *to, socklen_t len);
 int  udp_recv_msg(int fd, Message *m, struct sockaddr_storage *from, socklen_t *len);
 ```
-
-**`tools/check_eod.sh`: tournament checks (graded item 3)**
-- Usage: `tools/check_eod.sh <eod.csv from the exchange website> <bot output file> <name>`.
-- It finds our rows in `eod.csv` (`trader,symbol,position,cash,...`) and the position/cash
-  lines the bot printed, then says **MATCH** or **MISMATCH** for each symbol.
-- **Run it after every practice session tonight** with Pablo. A mismatch means the bot is
-  missing fills; tell Pablo which session and which symbol.
-- Also check that **port 443** works from the campus network (`--port 443 --md-port 443`),
-  in case 9000/9001 are blocked tomorrow.
 
 **Stretch X3 — `src/launch/main.c`** (last, only if there is time)
 - `./launch --bots N [--port P] [--md-port P] [--duration S]`
@@ -251,7 +242,34 @@ void md_publish_quote(Exchange *ex, int sym);
 - Then send `SIGINT` and check the exchange exits 0 and that `trades.csv` and `eod.csv` are right.
 - Add `e2e` to `PUBLIC_TESTS` in `CMakeLists.txt`.
 
-**Be ready to explain:** why money is never a `double`; why risk limits count resting orders; the Knight Capital story if we pick that memo.
+**Bot testing for the tournament** (moved from Pablo and Leonard; the tournament grades exactly this)
+
+**`tests/test_bot.c`**: unit tests of the bot's accounting, with **no network**.
+- Feed messages straight into Pablo's `bot_on_message()` and `bot_on_market_data()` (section 3).
+- Check position, cash and live orders after each one. Cover these cases:
+  - a full fill, buy and sell
+  - **partial fills**: several FILLs for one order, with `qty2` going down to 0
+  - **a FILL that arrives after we sent a CANCEL**: it must still count
+  - CANCELLED removes the order; REJECT `NOT_FOUND` on a cancel changes nothing
+  - a big `qty × price` that only fits in 64 bits
+  - market data: a sequence gap is counted; a duplicate or late datagram is ignored
+  - the market maker never crosses the book: bid < best ask, ask > best bid
+- Add `bot` to `PUBLIC_TESTS` in `CMakeLists.txt`. It counts for "your own tests" (5 points).
+- **Write the tests first**, from section 0 and Pablo's section, so they're ready the moment Pablo's code is.
+
+**`tools/check_eod.sh`**: checks graded item 3 after each practice session.
+- Usage: `tools/check_eod.sh <eod.csv from the exchange website> <bot output file> <name>`.
+- It finds our rows in `eod.csv` (`trader,symbol,position,cash,...`) and the position/cash
+  lines the bot printed, then says **MATCH** or **MISMATCH** for each symbol.
+
+**Practice sessions tonight** (:00–:20 and :30–:50): Pablo runs the bot; Ram does the rest.
+1. Download that session's `eod.csv` from <http://cp1-exchange-ie.polandcentral.cloudapp.azure.com/>.
+2. Run `check_eod.sh`. On a mismatch, tell Pablo which session and symbol, then add a `test_bot.c` case that reproduces it.
+3. Check **port 443** works from the campus network (`--port 443 --md-port 443`), in case 9000/9001 are blocked tomorrow.
+4. **Tune the parameters:** note our P&L per session for each `--spread`, `--skew`, `--qty` and `--max-pos` tried, in a small table.
+   Pick the tournament settings from it. Pablo only changes code; Ram chooses numbers from the data.
+
+**Be ready to explain:** why money is never a `double`; why risk limits count resting orders; the Knight Capital story if we pick that memo; why a fill can arrive after our cancel.
 
 ### Pablo — The trading bot (graded in tomorrow's tournament)
 
@@ -315,12 +333,15 @@ void md_publish_quote(Exchange *ex, int sym);
 - Keep a simple `--strategy noise` (small random IOC orders) only for our own local demo, where
   no house bots exist. **Never use it in the tournament**: it crosses the spread.
 
-**Test in the practice sessions tonight** (every :00–:20 and :30–:50):
-1. Run the bot for a whole session and save its output to a file.
-2. Download that session's `eod.csv` from the website.
-3. Run Leonard's `tools/check_eod.sh`. Fix any mismatch before tomorrow.
+**Make the core testable without a network** (Ram writes `tests/test_bot.c` against it, section 3):
+- Message handling goes in `bot_on_message()` / `bot_on_market_data()`, not inside the `poll` loop.
+- The bot sends through a function pointer, so a test can capture what it would have sent.
 
-**Tournament command** (Leonard checks the ports):
+**Practice sessions tonight** (every :00–:20 and :30–:50):
+- Run the bot for a whole session with its output saved (`| tee session.log`).
+- Ram checks it against `eod.csv` and tunes the parameters. You fix whatever he finds.
+
+**Tournament command** (Ram checks the ports and picks the final parameters):
 ```bash
 ./build/bot --host cp1-exchange-ie.polandcentral.cloudapp.azure.com --port 9000 --md-port 9001 \
   --name GROUPNAME --symbol ACME --strategy mm --spread 2 --skew 1 --qty 20 --max-pos 300 | tee tournament.log
@@ -366,6 +387,16 @@ typedef enum { SLOT_FREE, SLOT_ACTIVE, SLOT_DONE } SlotState;
 ```
 All money (cash, P&L) is `int64_t` in ticks. Prices and quantities on the wire are `uint32_t`.
 
+**Bot core, `src/bot/bot.h`** (Pablo writes it, Ram's `tests/test_bot.c` uses it):
+```c
+typedef int (*BotSendFn)(const Message *m, void *ctx); /* 0 = sent, like send_msg */
+void bot_init(Bot *b, const char *name, BotSendFn send, void *ctx /* + parameters */);
+void bot_on_message(Bot *b, const Message *m);     /* ACK, REJECT, FILL, CANCELLED */
+void bot_on_market_data(Bot *b, const Message *m); /* QUOTE, TRADE: gaps + book state */
+int64_t bot_position(const Bot *b, const char *symbol);
+int64_t bot_cash(const Bot *b, const char *symbol);  /* ticks */
+```
+
 **Bot's final line** (Pablo prints it, Leonard's launcher reads it):
 `RESULT <name> <position> <cash_ticks> <pnl_ticks>`
 
@@ -378,13 +409,13 @@ The tournament grades only the **bot**, so the bot and the two library files it 
 1. **First hour, in parallel:**
    - **Leonard: `protocol.c` + `net.c` + UDP helpers first.** The bot cannot talk to anyone without them.
    - Daniel `book.c`, Manuel `queue.c` + `exchange.h`, Ram `report.c` + `risk.c`.
-   - Pablo writes the bot against the headers.
+   - Pablo writes the bot against the headers; Ram writes `tests/test_bot.c` against `bot.h`.
 2. **As soon as Leonard's files pass their tests:** Pablo connects the bot to the **course
    exchange in a practice session**. That's the real test, and no exchange of ours is needed for it.
 3. **Meanwhile:** Manuel's `main.c` + Daniel's `engine.c` (sit together), Leonard's
    `marketdata.c`, Ram's `test_e2e.c`.
-4. **Every practice session tonight:** Pablo runs the bot; Leonard checks its numbers with
-   `tools/check_eod.sh`.
+4. **Every practice session tonight:** Pablo runs the bot; Ram checks its numbers with
+   `tools/check_eod.sh` and tunes the parameters.
 5. **Last:** `REPORT.md`, then the submission checklist (section 7), then Leonard's launcher (X3) if there is time.
 
 **Local demo of our own exchange** (three terminals; no house bots here, so one noise bot makes trades happen):
@@ -407,7 +438,7 @@ git commit -m "Implement order book matching"
 git push -u origin <your-name>/<part>
 ```
 - **Pablo adds the other four as collaborators** (GitHub → Settings → Collaborators), or nobody else can push.
-- Open a pull request into `main`. **Someone else reviews it** (Daniel ↔ Manuel, Leonard ↔ Pablo, Ram reviews whoever is free).
+- Open a pull request into `main`. **Someone else reviews it** (Daniel ↔ Manuel, Pablo ↔ Ram, Leonard reviews whoever is free).
 - **Commit often, from your own account.** The grade checks Git history, and "a member with no meaningful commits can receive 0".
 - **AI rule (README section 10):** if AI wrote or changed anything in a commit, end the commit message with a line like:
   ```
@@ -444,7 +475,7 @@ cmake -S . -B build-tsan -G Ninja -DCP1_SANITIZE=thread && cmake --build build-t
 | # | Step | Who |
 |---|---|---|
 | 1 | Everything merged into `main`; a fresh clone builds with **no warnings** and every test passes under ASan and TSan | Manuel checks |
-| 2 | Bot's numbers matched `eod.csv` in at least one full practice session | Pablo + Leonard |
+| 2 | Bot's numbers matched `eod.csv` in at least one full practice session | Ram checks, Pablo fixes |
 | 3 | `REPORT.md` complete, AI usage log included | Ram collects |
 | 4 | `fjsuarez` added as a collaborator on the repo | Pablo |
 | 5 | `git tag final && git push origin final` on the last commit | Pablo |
