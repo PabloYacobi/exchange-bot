@@ -4,7 +4,64 @@ Five people, five parts. Each person builds **only their files**, on **their own
 branch**, and makes **their own commits from their own GitHub account**. At the end we
 merge the branches into `main` (section 5).
 
-Read `README.md` sections 1–5 first (about 15 minutes). Everything below refers to it.
+Read `README.md` sections 1–5 first (about 15 minutes), then section 0 below: it is
+what the professor announced on 2 Dec about the real exchange and tomorrow's tournament.
+Every task below is written so that it works on **that** exchange, not just on ours.
+
+---
+
+## 0. What tomorrow really is (professor's announcement, 2 Dec)
+
+**Deadline: final code at the START of Thursday 3 Dec's session.** That means, all done by then:
+- the `final` tag pushed;
+- the repository link on Blackboard;
+- `fjsuarez` added as a collaborator on the repository.
+
+The exact time is missing from the announcement; check Blackboard.
+
+**The tournament:** one clean 20-minute session on the course exchange.
+
+| | |
+|---|---|
+| Host | `cp1-exchange-ie.polandcentral.cloudapp.azure.com` |
+| Orders | TCP **9000** (or **443** if a network blocks 9000) |
+| Market data | UDP **9001** (or **443**) |
+| Symbols | **ACME** (reference 100.00) and **IBEX** (reference 50.00) |
+| Positions | start at zero every session |
+| At the end | the exchange **closes every connection** |
+
+**What is graded:**
+1. Our bot stays connected for the whole session.
+2. It never sends a malformed message.
+3. The **position and cash it prints** at the end match its row in the exchange's
+   `eod.csv`, where cash is in dollars with two decimals.
+
+The P&L ranking is **not** graded.
+
+**Exchange rules our bot must respect:**
+- At most **200 messages per second** per connection; faster bots are slowed down.
+- Send SUBSCRIBE **about every 30 s**, not in a loop.
+- Bot name = our group name, at most 8 characters. Names starting `mm_` and `nz_` are the house bots.
+- Between sessions, connecting fails: retry every few seconds.
+
+**The other traders (house bots)**, the same ones in practice and in the tournament:
+- **Market makers `mm_…`:**
+  - `mm_…1` quotes ACME **6 cents** wide and IBEX **4 cents** wide, 100 shares.
+  - `mm_…2` quotes ACME **16 cents** wide and IBEX **10 cents** wide, 300 shares.
+  - Both centre on the last trade price and update every 200 ms.
+  - With inventory they shift about 2 cents per 100 shares, and they stop quoting a side past 3,000 shares.
+- **Noise traders `nz_…`:**
+  - They send **immediate-or-cancel** orders every 0.4 s or 0.7 s, up to 60 or 120 shares.
+  - They trade on a drifting opinion of the price.
+
+**Lesson from the demo run:** orders that **rest in the book and wait** earned about 1 cent
+per share. Orders that **crossed the spread** lost about 1 cent. So our bot must be a patient
+market maker that quotes **inside** the house spread and never crosses it.
+
+**Practice sessions run until tomorrow's class:** trading from :00 to :20 and from :30 to :50 every hour.
+- Each session's `trades.csv`, `eod.csv` and standings appear at
+  <http://cp1-exchange-ie.polandcentral.cloudapp.azure.com/> when it closes.
+- **Use them:** after a session, find our row in its `eod.csv` and compare it with what our bot printed.
 
 ---
 
@@ -13,10 +70,10 @@ Read `README.md` sections 1–5 first (about 15 minutes). Everything below refer
 | Person | Part | Files they own | Requirements |
 |---|---|---|---|
 | **Daniel** | Matching engine | `src/book.c`, `src/exchange/engine.c` | C1 (book), C2 (order handling), C4 (cancel-on-disconnect) |
-| **Leonard** | Wire protocol, sockets, market-data publishing | `src/protocol.c`, `src/net.c`, `include/exchange/udp.h`, `src/exchange/marketdata.c`, `src/launch/main.c` | C1 (protocol, net), S1 (exchange side: subscribers, sequence numbers, QUOTE/TRADE), stretch **X3** (launcher) |
+| **Leonard** | Wire protocol, sockets, market-data publishing, practice-session checks | `src/protocol.c`, `src/net.c`, `include/exchange/udp.h`, `src/exchange/marketdata.c`, `tools/check_eod.sh`, `src/launch/main.c` | C1 (protocol, net), S1 (exchange side), tournament checks, stretch **X3** (launcher) |
 | **Manuel** | Threads and server | `src/queue.c`, `src/exchange/main.c` | C1 (queue), C2 (accept loop, client threads), C4 (clean shutdown), S1 (market-data thread) |
 | **Ram** | Risk, symbols, reports | `src/exchange/risk.c`, `src/exchange/report.c`, `tests/test_e2e.c` | C5 (trades.csv), S2 (symbols), S3 (risk), S4 (end-of-day), stretch **X6** (self-trade prevention) |
-| **Pablo** | The trading bot | `src/bot/main.c`, `src/bot/bot.h`, `src/bot/strategies.c` | C3 (bot), S1 (bot side: feed and gap detection), S5 (strategy), tournament |
+| **Pablo** | The trading bot, which is **what the tournament grades** | `src/bot/main.c`, `src/bot/bot.h`, `src/bot/strategies.c` | C3 (bot), S1 (bot side), S5 (strategy), tournament |
 
 Shared files (whoever needs them adds their own lines; expect small merge conflicts):
 
@@ -87,7 +144,16 @@ int  udp_send_msg(int fd, const Message *m, const struct sockaddr *to, socklen_t
 int  udp_recv_msg(int fd, Message *m, struct sockaddr_storage *from, socklen_t *len);
 ```
 
-**Stretch X3 — `src/launch/main.c`**
+**`tools/check_eod.sh`: tournament checks (graded item 3)**
+- Usage: `tools/check_eod.sh <eod.csv from the exchange website> <bot output file> <name>`.
+- It finds our rows in `eod.csv` (`trader,symbol,position,cash,...`) and the position/cash
+  lines the bot printed, then says **MATCH** or **MISMATCH** for each symbol.
+- **Run it after every practice session tonight** with Pablo. A mismatch means the bot is
+  missing fills; tell Pablo which session and which symbol.
+- Also check that **port 443** works from the campus network (`--port 443 --md-port 443`),
+  in case 9000/9001 are blocked tomorrow.
+
+**Stretch X3 — `src/launch/main.c`** (last, only if there is time)
 - `./launch --bots N [--port P] [--md-port P] [--duration S]`
 - `fork`s N children. Each child `dup2`s a pipe onto its stdout, then `exec`s `./bot` with its own `--name botK` and different strategy parameters.
 - The parent reads each pipe until EOF, takes the bot's final `RESULT` line (section 3), `waitpid`s every child, and prints a P&L table.
@@ -145,6 +211,8 @@ void md_publish_quote(Exchange *ex, int sym);
   - Each line is a symbol name, optionally followed by a reference price like `100.00`. `#` starts a comment.
   - Parse the price into **integer ticks** with `parse_price("100.01") → 10001`. Never use `double` for money.
   - With no `--symbols` file, default to `ACME` with no reference price.
+  - Commit `symbols.txt` with the **same symbols as the course exchange**: `ACME 100.00` and
+    `IBEX 50.00`. Our demo and tests then look like tomorrow.
 - `trades_open` / `trades_append` (C5): append to `trades.csv` and `fflush` after **every** trade:
   ```
   trade_id,time_ms,symbol,price,qty,buyer,seller,aggressor
@@ -156,6 +224,8 @@ void md_publish_quote(Exchange *ex, int sym);
   - `mark` = the last trade price, or the reference price if there was no trade.
   - `pnl = cash + position × mark`.
   - Use `format_money(-12345) → "-123.45"`, and `int64_t` for all cash.
+  - Download an `eod.csv` from a practice session on the course website and check ours has
+    the **same format** (same header, two decimals, a `-` for negatives).
 
 **`src/exchange/risk.c`** — `RejectReason risk_check(ex, account, sym, msg)` (S3 + X6):
 - `REJ_RISK_LIMIT` in either case:
@@ -183,35 +253,81 @@ void md_publish_quote(Exchange *ex, int sym);
 
 **Be ready to explain:** why money is never a `double`; why risk limits count resting orders; the Knight Capital story if we pick that memo.
 
-### Pablo — The trading bot
+### Pablo — The trading bot (graded in tomorrow's tournament)
 
 **`src/bot/bot.h`, `src/bot/main.c`, `src/bot/strategies.c`** (the skeleton already has `bot_buy`, `bot_sell`, `bot_cancel` and the `Strategy` table)
-- **Login (C3):** wait for ACK; on REJECT print the reason and exit 1.
-- **One thread + `poll()`** on two sockets (simpler than threads, no locks; say why in the report):
-  - TCP replies: ACK, FILL, CANCELLED, REJECT.
-  - UDP market data: send SUBSCRIBE with `udp_resolve` + `udp_send_msg`, then read QUOTE and TRADE.
-- **Accounting in the core, not in the strategy (C3):** on every FILL, update position and cash **before** the strategy sees it:
+
+**Connecting (graded: "stays connected for the whole session")**
+- Options: `--host`, `--port`, `--md-port`, `--name`.
+  - Tournament: host `cp1-exchange-ie.polandcentral.cloudapp.azure.com`, ports 9000/9001, or 443/443 if blocked.
+  - Name: our group name, at most 8 characters, never starting with `mm_` or `nz_`.
+- **If the connection fails, retry every 3 s inside the bot** until the session opens. Start
+  the bot a few minutes before the session.
+- LOGIN, then wait for the ACK. On REJECT (name taken or invalid), print the reason and exit.
+- **Never restart the bot mid-session.** The exchange keeps our position under our name, but
+  a restarted bot counts from zero, and then its numbers no longer match `eod.csv`.
+- **When the exchange closes the connection** (end of session): print the summary at once
+  and exit. Don't try to cancel anything; the session is over.
+
+**One thread + `poll()`** on the TCP socket, the UDP socket and a timer. No locks needed; say why in the report.
+- On every wake-up, read **everything** that is waiting on both sockets, not one message.
+
+**Market data (S1)**
+- SUBSCRIBE at start, then every 5 s until the first datagram arrives, then **every 30 s**
+  for the whole session.
+  - The professor asks for this, and it also matters over the internet: a router forgets a
+    silent UDP "connection" after ~30–60 s, and our market data would stop.
+  - Never send SUBSCRIBE in a loop.
+- **Gap detection:** remember the last sequence number.
+  - A jump means lost datagrams: count and log the gap.
+  - An older or equal number is a duplicate or late datagram: ignore it.
+- Keep, **per symbol** (ACME and IBEX): best bid/ask from QUOTE and the last trade price from TRADE.
+
+**Accounting (graded: position and cash must match `eod.csv`)**
+- On **every** FILL, before the strategy sees it:
   - buy: `position += qty; cash -= (int64_t)qty * price`
   - sell: `position -= qty; cash += (int64_t)qty * price`
+  - Cast to 64 bits **before** multiplying.
+- This includes **partial fills** and **fills that arrive after we sent a CANCEL**. The
+  announcement says these are exactly why bots disagree with `eod.csv`.
+- **Track live orders:**
+  - Add one when sent.
+  - On a FILL, set its open qty to `qty2`; remove it when `qty2 == 0`.
+  - Remove it on CANCELLED or REJECT.
+  - Never cancel an order already known to be fully filled.
+  - A REJECT `NOT_FOUND` on a cancel is normal: the fill crossed our cancel. It never changes position or cash.
+- **Final summary**, printed on exit, one line per symbol traded, in the same units as `eod.csv`:
+  `ACME position=40 cash=-4000.40 mark=100.03 pnl=1.20` (cash in **dollars, two decimals**).
 
-  Cast to 64 bits **before** multiplying.
-- **Track live orders:** add one when sent, remove it on FILL with `qty2 == 0`, on CANCELLED, or on REJECT.
-- **Gap detection (S1):** remember the next expected sequence number. A bigger one means datagrams were lost, so count and log the gap. A smaller one is a duplicate or late datagram, so ignore it.
-- **Strategies, as a table of function pointers (S5).** Parameters come from the command line, never constants:
-  - `--strategy mm` **market maker:** quote a bid and an ask at `mid ± --spread`, size `--size`.
-    - Shift both prices against your inventory (`--skew`) so you unload it.
-    - Never let position + open orders exceed `--max-pos`.
-    - Cancel and replace when the mid moves.
-  - `--strategy noise`: sends small random IOC orders across the spread now and then. It makes trades happen in the demo; market makers alone never trade with each other.
-- **Exit:**
-  - On Ctrl-C, cancel every live order and wait up to 1 s for the CANCELLEDs. When the exchange closes the connection, just stop.
-  - Print `position`, `cash`, and `P&L` marked at the last trade price.
-  - Also print one machine-readable line for Leonard's launcher: `RESULT <name> <position> <cash_ticks> <pnl_ticks>`.
-- **Tournament (Thu 3 Dec):**
-  - The bot must stay connected and never send a malformed message.
-  - Its final position and cash must match the exchange's `eod.csv` exactly.
+**Strategy: a patient market maker (S5)**
+- Wait for the first QUOTE before quoting. If a symbol has no quote yet, use its reference price.
+- **Quote inside the house spread**, so our orders are the best prices and the noise traders trade with us:
+  - ACME: house best is 6 cents wide, so quote about 2 cents each side of the mid (`--spread 2`).
+  - IBEX: house best is 4 cents wide, so 1 cent each side (`--spread 1`).
+- **Never cross the book:** bid ≤ best ask − 1 tick, ask ≥ best bid + 1 tick. Crossing pays the
+  spread, which is the "crossing cost" lesson.
+- **Inventory skew** (`--skew`): when long, lower both prices a little so we sell more easily; when short, raise them.
+- **Position limit** (`--max-pos`, e.g. 300): never let position + our open orders on one side pass it.
+- **Cancel and replace only when our price changes** (the house bots do the same). This keeps
+  us far below 200 messages per second, and avoids many NOT_FOUND rejects.
+- All parameters come from the command line, never constants in the code.
+- Optional, if there's time: trade **both** ACME and IBEX from the same connection (one name, two books).
+- Keep a simple `--strategy noise` (small random IOC orders) only for our own local demo, where
+  no house bots exist. **Never use it in the tournament**: it crosses the spread.
 
-**Be ready to explain:** why `poll` and not threads; why accounting lives in the core; how the market maker manages inventory.
+**Test in the practice sessions tonight** (every :00–:20 and :30–:50):
+1. Run the bot for a whole session and save its output to a file.
+2. Download that session's `eod.csv` from the website.
+3. Run Leonard's `tools/check_eod.sh`. Fix any mismatch before tomorrow.
+
+**Tournament command** (Leonard checks the ports):
+```bash
+./build/bot --host cp1-exchange-ie.polandcentral.cloudapp.azure.com --port 9000 --md-port 9001 \
+  --name GROUPNAME --symbol ACME --strategy mm --spread 2 --skew 1 --qty 20 --max-pos 300 | tee tournament.log
+```
+
+**Be ready to explain:** why `poll` and not threads; why accounting lives in the core; why
+resting earns the spread and crossing pays it; how the bot handles a fill that arrives after its cancel.
 
 ---
 
@@ -255,23 +371,27 @@ All money (cash, P&L) is `int64_t` in ticks. Prices and quantities on the wire a
 
 ---
 
-## 4. Order of work (deadline: tomorrow)
+## 4. Order of work (deadline: start of Thursday's session)
 
-1. **Now, in parallel:** Daniel `book.c`, Leonard `protocol.c` + `net.c`, Manuel `queue.c` + `exchange.h`.
-   - These don't depend on each other. Push each as soon as its test passes, so everyone else can build on it.
-   - Ram writes `report.c` and `risk.c`, and Pablo writes the bot. Both can compile against the headers before the library works.
-2. **Then:**
-   - Leonard's `marketdata.c` (only needs `exchange.h` and his own UDP helpers).
-   - Manuel's `main.c` and Daniel's `engine.c` (they talk to each other, so sit together).
-   - Ram's `test_e2e.c` checks both.
-   - Pablo tests the bot against our exchange.
-3. **Last:** Leonard's launcher (X3), `REPORT.md`, rehearse the demo.
+The tournament grades only the **bot**, so the bot and the two library files it needs come first.
 
-**Quick test of the whole system** (three terminals):
+1. **First hour, in parallel:**
+   - **Leonard: `protocol.c` + `net.c` + UDP helpers first.** The bot cannot talk to anyone without them.
+   - Daniel `book.c`, Manuel `queue.c` + `exchange.h`, Ram `report.c` + `risk.c`.
+   - Pablo writes the bot against the headers.
+2. **As soon as Leonard's files pass their tests:** Pablo connects the bot to the **course
+   exchange in a practice session**. That's the real test, and no exchange of ours is needed for it.
+3. **Meanwhile:** Manuel's `main.c` + Daniel's `engine.c` (sit together), Leonard's
+   `marketdata.c`, Ram's `test_e2e.c`.
+4. **Every practice session tonight:** Pablo runs the bot; Leonard checks its numbers with
+   `tools/check_eod.sh`.
+5. **Last:** `REPORT.md`, then the submission checklist (section 7), then Leonard's launcher (X3) if there is time.
+
+**Local demo of our own exchange** (three terminals; no house bots here, so one noise bot makes trades happen):
 ```bash
-./build/exchange --port 9000 --md-port 9001
-./build/bot --name ana --strategy mm
-./build/bot --name ben --strategy noise
+./build/exchange --port 9000 --md-port 9001 --symbols symbols.txt
+./build/bot --name ana --strategy mm --host 127.0.0.1
+./build/bot --name ben --strategy noise --host 127.0.0.1
 ```
 
 ---
@@ -286,6 +406,7 @@ git add <only your files>
 git commit -m "Implement order book matching"
 git push -u origin <your-name>/<part>
 ```
+- **Pablo adds the other four as collaborators** (GitHub → Settings → Collaborators), or nobody else can push.
 - Open a pull request into `main`. **Someone else reviews it** (Daniel ↔ Manuel, Leonard ↔ Pablo, Ram reviews whoever is free).
 - **Commit often, from your own account.** The grade checks Git history, and "a member with no meaningful commits can receive 0".
 - **AI rule (README section 10):** if AI wrote or changed anything in a commit, end the commit message with a line like:
@@ -315,3 +436,17 @@ cmake -S . -B build-tsan -G Ninja -DCP1_SANITIZE=thread && cmake --build build-t
 | 5. Business memo (1 page, pick one topic) | Leonard |
 | 6. Contributions | everyone checks their own row |
 | 7. AI usage log | everyone adds their own rows |
+
+---
+
+## 7. Submission checklist (before the START of Thursday's session)
+
+| # | Step | Who |
+|---|---|---|
+| 1 | Everything merged into `main`; a fresh clone builds with **no warnings** and every test passes under ASan and TSan | Manuel checks |
+| 2 | Bot's numbers matched `eod.csv` in at least one full practice session | Pablo + Leonard |
+| 3 | `REPORT.md` complete, AI usage log included | Ram collects |
+| 4 | `fjsuarez` added as a collaborator on the repo | Pablo |
+| 5 | `git tag final && git push origin final` on the last commit | Pablo |
+| 6 | Repository link posted on Blackboard | Pablo |
+| 7 | Bot started a few minutes before the tournament with the command in section 2 (it retries until the session opens), output saved with `tee` | Pablo |
