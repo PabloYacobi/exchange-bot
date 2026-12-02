@@ -13,7 +13,7 @@ Read `README.md` sections 1–5 first (about 15 minutes). Everything below refer
 | Person | Part | Files they own | Requirements |
 |---|---|---|---|
 | **Daniel** | Matching engine | `src/book.c`, `src/exchange/engine.c` | C1 (book), C2 (order handling), C4 (cancel-on-disconnect) |
-| **Leonard** | Wire protocol and sockets | `src/protocol.c`, `src/net.c`, `include/exchange/udp.h`, `src/launch/main.c` | C1 (protocol, net), stretch **X3** (launcher) |
+| **Leonard** | Wire protocol, sockets, market-data publishing | `src/protocol.c`, `src/net.c`, `include/exchange/udp.h`, `src/exchange/marketdata.c`, `src/launch/main.c` | C1 (protocol, net), S1 (exchange side: subscribers, sequence numbers, QUOTE/TRADE), stretch **X3** (launcher) |
 | **Manuel** | Threads and server | `src/queue.c`, `src/exchange/main.c` | C1 (queue), C2 (accept loop, client threads), C4 (clean shutdown), S1 (market-data thread) |
 | **Ram** | Risk, symbols, reports | `src/exchange/risk.c`, `src/exchange/report.c`, `tests/test_e2e.c` | C5 (trades.csv), S2 (symbols), S3 (risk), S4 (end-of-day), stretch **X6** (self-trade prevention) |
 | **Pablo** | The trading bot | `src/bot/main.c`, `src/bot/bot.h`, `src/bot/strategies.c` | C3 (bot), S1 (bot side: feed and gap detection), S5 (strategy), tournament |
@@ -50,14 +50,13 @@ Stretch goals: a group of 5 needs **at least two** (README section 3). We do **X
   - **NEW_ORDER**:
     - Check in this order: not logged in → `REJ_NOT_LOGGED_IN`; qty 0, price 0, bad side or bad flags → `REJ_INVALID`; unknown symbol → `REJ_UNKNOWN_SYMBOL`; client id already live → `REJ_DUPLICATE_ID`; then `risk_check()` (Ram).
     - If it passes, send **ACK first**, then call `book_submit`.
-    - The trade callback sends a **FILL to both traders**, updates both accounts (cash and position), calls `trades_append()` (Ram) and publishes a TRADE.
+    - The trade callback sends a **FILL to both traders**, updates both accounts (cash and position), calls `trades_append()` (Ram) and calls `md_publish_trade()` (Leonard).
     - IOC leftover → CANCELLED for the rest, even if nothing filled.
-    - At the end, publish one QUOTE for that symbol.
-  - **CANCEL**: find the order by client id (the symbol isn't checked), call `book_cancel`, reply CANCELLED with the open qty, then publish a QUOTE. If it's not found, REJECT `REJ_NOT_FOUND`.
-  - **DISCONNECT**: cancel all that trader's resting orders (send nothing to them), publish one QUOTE per symbol that lost orders, close the fd, and mark the slot `SLOT_DONE`.
-  - **SUBSCRIBE**: ignore it if that address is already subscribed. Otherwise add it, then send one QUOTE per symbol to **every** subscriber.
+    - At the end, call `md_publish_quote()` (Leonard) once for that symbol.
+  - **CANCEL**: find the order by client id (the symbol isn't checked), call `book_cancel`, reply CANCELLED with the open qty, then call `md_publish_quote()`. If it's not found, REJECT `REJ_NOT_FOUND`.
+  - **DISCONNECT**: cancel all that trader's resting orders (send nothing to them), call `md_publish_quote()` once per symbol that lost orders, close the fd, and mark the slot `SLOT_DONE`.
+  - **SUBSCRIBE**: just call `md_subscribe()` (Leonard does the rest).
 - **Order-id mapping:** a `LiveOrder` array of `{xid (exchange id), cid (client id), account, symbol, side, price, open qty}`. The book only knows `xid`, the trader only knows `cid`.
-- Market data: a sequence number starts at 1 and goes up by 1 on every UDP message, across all symbols.
 - `engine_free()` frees the `LiveOrder` array and destroys the books after the engine is joined.
 
 **Be ready to explain:** the big-O of submit, cancel and best price; who frees each order; why the ACK must go before the FILLs.
@@ -93,7 +92,20 @@ int  udp_recv_msg(int fd, Message *m, struct sockaddr_storage *from, socklen_t *
 - `fork`s N children. Each child `dup2`s a pipe onto its stdout, then `exec`s `./bot` with its own `--name botK` and different strategy parameters.
 - The parent reads each pipe until EOF, takes the bot's final `RESULT` line (section 3), `waitpid`s every child, and prints a P&L table.
 
-**Be ready to explain:** why byte order matters (`10001` arriving as `287768576`); why `recv` can return part of a message.
+**`src/exchange/marketdata.c`** — market-data publishing (S1, exchange side). Moved here from Daniel's engine to balance the work. These functions run **inside the engine thread** (Daniel calls them), so they need no locks:
+```c
+void md_subscribe(Exchange *ex, const struct sockaddr_storage *addr, socklen_t len);
+void md_publish_trade(Exchange *ex, int sym, const Trade *t);
+void md_publish_quote(Exchange *ex, int sym);
+```
+- **Subscriber list:** a fixed array in `Exchange`. A SUBSCRIBE from an address that is already in it (same IP **and** port) is ignored. Otherwise add it, then send a **snapshot**: one QUOTE per symbol to **every** subscriber, not just the new one. Sending it only to the newcomer would leave a gap in everyone else's sequence numbers.
+- **Sequence numbers:** a counter in `Exchange` that starts at 1 and goes up by 1 on **every** market-data message, across all symbols.
+- `md_publish_trade`: TRADE with `id` = sequence number, `side` = aggressor, symbol, qty, price.
+- `md_publish_quote`: QUOTE with best bid in `qty`/`price` and best ask in `qty2`/`price2`, read with `book_best_bid` / `book_best_ask`; 0/0 for an empty side.
+- Send each message to every subscriber with `udp_send_msg` on `ex->udp_fd` (Manuel opens it). UDP errors are ignored: a lost datagram is normal.
+- Test it with Ram's `test_e2e.c`: subscribe two UDP sockets and check both see sequence 1, 2, 3… with no gaps.
+
+**Be ready to explain:** why byte order matters (`10001` arriving as `287768576`); why `recv` can return part of a message; why the snapshot goes to every subscriber; why UDP and not TCP for market data.
 
 ### Manuel — Threads and server
 
@@ -207,7 +219,7 @@ int  udp_recv_msg(int fd, Message *m, struct sockaddr_storage *from, socklen_t *
 
 Everyone codes against these **now**, before the other parts exist.
 
-**`src/exchange/exchange.h`** (Manuel creates it; Daniel and Ram add their fields):
+**`src/exchange/exchange.h`** (Manuel creates it; Daniel, Leonard and Ram add their fields; Leonard adds the subscriber array and `md_seq`):
 ```c
 typedef enum { IN_MESSAGE, IN_DISCONNECT, IN_SUBSCRIBE } InboundKind;
 
@@ -225,6 +237,9 @@ typedef enum { SLOT_FREE, SLOT_ACTIVE, SLOT_DONE } SlotState;
 /* Symbol:  name, OrderBook *book, ref_price, last, high, low, volume, trades */
 
 /* engine.c (Daniel) */  void *engine_thread(void *arg);  void engine_free(Exchange *ex);
+/* marketdata.c (Leonard) */ void md_subscribe(Exchange *ex, const struct sockaddr_storage *addr, socklen_t len);
+                         void md_publish_trade(Exchange *ex, int sym, const Trade *t);
+                         void md_publish_quote(Exchange *ex, int sym);
 /* risk.c   (Ram)    */  RejectReason risk_check(const Exchange *ex, int account, int sym, const Message *order);
 /* report.c (Ram)    */  int symbols_load(Exchange *ex, const char *path);
                          int parse_price(const char *s, Price *out);
@@ -246,6 +261,7 @@ All money (cash, P&L) is `int64_t` in ticks. Prices and quantities on the wire a
    - These don't depend on each other. Push each as soon as its test passes, so everyone else can build on it.
    - Ram writes `report.c` and `risk.c`, and Pablo writes the bot. Both can compile against the headers before the library works.
 2. **Then:**
+   - Leonard's `marketdata.c` (only needs `exchange.h` and his own UDP helpers).
    - Manuel's `main.c` and Daniel's `engine.c` (they talk to each other, so sit together).
    - Ram's `test_e2e.c` checks both.
    - Pablo tests the bot against our exchange.
